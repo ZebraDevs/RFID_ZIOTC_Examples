@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stack LED Interface</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React Libraries -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel to transpile JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        @keyframes led-flash {
+            0%, 49% { opacity: 1; }
+            50%, 100% { opacity: 0.15; }
+        }
+        .led-flash { animation: led-flash 1s steps(1, end) infinite; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+<script type="text/babel">
+    const { useState, useRef, useEffect } = React;
+
+    const API_URL = '/cloud/stack-led';
+
+    const COLORS = [
+      { id: 'red',   label: 'Red',   hex: '#ef4444', btn: 'bg-red-500 hover:bg-red-600 text-white' },
+      { id: 'amber', label: 'Amber', hex: '#f59e0b', btn: 'bg-amber-500 hover:bg-amber-600 text-white' },
+      { id: 'green', label: 'Green', hex: '#22c55e', btn: 'bg-green-500 hover:bg-green-600 text-white' },
+      { id: 'blue',  label: 'Blue',  hex: '#3b82f6', btn: 'bg-blue-500 hover:bg-blue-600 text-white' },
+      { id: 'off',   label: 'Off',   hex: '#9ca3af', btn: 'bg-gray-700 hover:bg-gray-800 text-white' },
+    ];
+    const BRIGHTNESS = [
+      { id: 'low', label: 'Low', glow: 8 },
+      { id: 'med', label: 'Medium', glow: 20 },
+      { id: 'high', label: 'High', glow: 40 },
+    ];
+    const DURATION_PRESETS = [
+      { seconds: 0, label: 'Forever' },
+      { seconds: 5, label: '5 s' },
+      { seconds: 10, label: '10 s' },
+      { seconds: 30, label: '30 s' },
+      { seconds: 60, label: '1 min' },
+    ];
+
+    // Visual preview of the stack light
+    const LedPreview = ({ color, brightness, flash }) => {
+      const c = COLORS.find(x => x.id === color) || COLORS[4];
+      const b = BRIGHTNESS.find(x => x.id === brightness) || BRIGHTNESS[2];
+      const isOff = color === 'off';
+      return (
+        <div className="flex flex-col items-center">
+          <div className="w-24 h-6 bg-gray-400 rounded-t-lg" />
+          <div
+            key={`${color}-${brightness}-${flash}`}
+            className={`w-24 h-32 rounded-lg border-4 border-gray-300 ${flash && !isOff ? 'led-flash' : ''}`}
+            style={{
+              backgroundColor: c.hex,
+              opacity: isOff ? 0.5 : undefined,
+              boxShadow: isOff ? 'none' : `0 0 ${b.glow}px ${b.glow / 2}px ${c.hex}`,
+            }}
+          />
+          <div className="w-28 h-4 bg-gray-600 rounded-b-lg" />
+        </div>
+      );
+    };
+
+    const SegmentButton = ({ active, onClick, children }) => (
+      <button
+        onClick={onClick}
+        className={`flex-1 px-4 py-2 rounded-lg border font-medium transition-colors duration-200 shadow-sm ${
+          active ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+        }`}
+      >
+        {children}
+      </button>
+    );
+
+    const App = () => {
+      const [state, setState] = useState({ color: 'off', brightness: 'high', flash: false, seconds: 0 });
+      const [secondsInput, setSecondsInput] = useState('0');
+      const [status, setStatus] = useState({ kind: 'idle', message: 'No command sent yet' });
+      const [history, setHistory] = useState([]);
+      const timerRef = useRef(null);
+      const [revertAt, setRevertAt] = useState(null);
+      const [remaining, setRemaining] = useState(null);
+
+      // Countdown for timed commands
+      useEffect(() => {
+        if (!revertAt) { setRemaining(null); return; }
+        const tick = () => {
+          const left = Math.ceil((revertAt - Date.now()) / 1000);
+          if (left <= 0) {
+            setRemaining(null);
+            setRevertAt(null);
+          } else {
+            setRemaining(left);
+          }
+        };
+        tick();
+        const id = setInterval(tick, 250);
+        return () => clearInterval(id);
+      }, [revertAt]);
+
+      const sendLed = async (next) => {
+        const body = {
+          color: next.color,
+          brightness: next.brightness,
+          flash: next.flash,
+          seconds: next.seconds,
+        };
+        setState(next);
+        setStatus({ kind: 'sending', message: 'Sending...' });
+        let entry;
+        try {
+          const res = await fetch(API_URL, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+          setStatus({ kind: 'ok', message: 'Stack LED updated' });
+          setRevertAt(body.seconds > 0 && body.color !== 'off' ? Date.now() + body.seconds * 1000 : null);
+          entry = { ok: true, body };
+        } catch (err) {
+          setStatus({ kind: 'error', message: `Failed: ${err.message}` });
+          setRevertAt(null);
+          entry = { ok: false, body, error: err.message };
+        }
+        setHistory(h => [{ ...entry, time: new Date().toLocaleTimeString() }, ...h].slice(0, 10));
+      };
+
+      const parseSeconds = (value) => {
+        const n = Math.floor(Number(value));
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      };
+
+      const handleColor = (color) => sendLed({ ...state, color });
+      const handleBrightness = (brightness) => sendLed({ ...state, brightness });
+      const handleFlash = (flash) => sendLed({ ...state, flash });
+      const handleSecondsPreset = (seconds) => {
+        setSecondsInput(String(seconds));
+        sendLed({ ...state, seconds });
+      };
+      const commitSecondsInput = () => {
+        const seconds = parseSeconds(secondsInput);
+        setSecondsInput(String(seconds));
+        if (seconds !== state.seconds) sendLed({ ...state, seconds });
+      };
+
+      const statusColor = {
+        idle: 'bg-gray-400', sending: 'bg-yellow-500', ok: 'bg-green-500', error: 'bg-red-500',
+      }[status.kind];
+
+      return (
+        <div className="min-h-screen bg-gray-100 p-4 sm:p-6 flex flex-col items-center">
+          <div className="w-full max-w-4xl">
+            <div className="bg-white p-4 rounded-xl shadow-lg mb-6 border border-gray-200 flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-2xl font-bold text-gray-800">Stack LED Interface</h1>
+              <div className="flex items-center">
+                <div className={`w-4 h-4 rounded-full mr-2 ${statusColor}`}></div>
+                <span className="text-gray-700 font-medium">{status.message}</span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-200 flex flex-col items-center justify-center">
+                <h2 className="text-lg font-semibold text-gray-800 mb-4">Current State</h2>
+                <LedPreview color={state.color} brightness={state.brightness} flash={state.flash} />
+                <div className="mt-4 text-sm text-gray-600 text-center">
+                  <div><span className="font-medium">Color:</span> {state.color}</div>
+                  <div><span className="font-medium">Brightness:</span> {state.brightness}</div>
+                  <div><span className="font-medium">Mode:</span> {state.flash ? 'Flashing' : 'Solid'}</div>
+                  <div><span className="font-medium">Duration:</span> {state.seconds === 0 ? 'Until changed' : `${state.seconds} s`}</div>
+                  {remaining !== null && <div className="mt-1 text-blue-600 font-medium">Ends in {remaining} s</div>}
+                </div>
+              </div>
+
+              <div className="md:col-span-2 bg-white p-6 rounded-xl shadow-lg border border-gray-200 flex flex-col gap-6">
+                <section>
+                  <h2 className="text-sm font-medium text-gray-700 mb-2">Color</h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    {COLORS.map(c => (
+                      <button
+                        key={c.id}
+                        onClick={() => handleColor(c.id)}
+                        className={`px-4 py-4 rounded-lg font-semibold shadow-md transition-all duration-200 ${c.btn} ${state.color === c.id ? 'ring-4 ring-offset-2 ring-gray-400' : ''}`}
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                <section>
+                  <h2 className="text-sm font-medium text-gray-700 mb-2">Brightness</h2>
+                  <div className="flex gap-2">
+                    {BRIGHTNESS.map(b => (
+                      <SegmentButton key={b.id} active={state.brightness === b.id} onClick={() => handleBrightness(b.id)}>{b.label}</SegmentButton>
+                    ))}
+                  </div>
+                </section>
+
+                <section>
+                  <h2 className="text-sm font-medium text-gray-700 mb-2">Mode</h2>
+                  <div className="flex gap-2">
+                    <SegmentButton active={!state.flash} onClick={() => handleFlash(false)}>Solid</SegmentButton>
+                    <SegmentButton active={state.flash} onClick={() => handleFlash(true)}>Flash</SegmentButton>
+                  </div>
+                </section>
+
+                <section>
+                  <h2 className="text-sm font-medium text-gray-700 mb-2">Duration</h2>
+                  <div className="flex flex-wrap gap-2 mb-3">
+                    {DURATION_PRESETS.map(p => (
+                      <SegmentButton key={p.seconds} active={state.seconds === p.seconds} onClick={() => handleSecondsPreset(p.seconds)}>{p.label}</SegmentButton>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number" min="0" step="1"
+                      className="p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 shadow-sm w-32"
+                      value={secondsInput}
+                      onChange={(e) => setSecondsInput(e.target.value)}
+                      onBlur={commitSecondsInput}
+                      onKeyDown={(e) => { if (e.key === 'Enter') commitSecondsInput(); }}
+                    />
+                    <span className="text-sm text-gray-500">seconds (0 = solid / flash until changed)</span>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <div className="bg-white p-4 rounded-xl shadow-lg mt-6 border border-gray-200">
+              <h2 className="text-lg font-semibold text-gray-800 mb-2">Recent Commands <span className="text-xs font-normal text-gray-400">PUT {API_URL}</span></h2>
+              {history.length === 0 ? (
+                <div className="text-sm text-gray-500">Click a button above to send a command.</div>
+              ) : (
+                <ul className="divide-y divide-gray-200">
+                  {history.map((h, i) => (
+                    <li key={i} className="py-2 flex flex-wrap items-center gap-3 text-sm">
+                      <span className={`w-3 h-3 rounded-full ${h.ok ? 'bg-green-500' : 'bg-red-500'}`}></span>
+                      <span className="text-gray-400">{h.time}</span>
+                      <code className="text-gray-700 font-mono">{JSON.stringify(h.body)}</code>
+                      {!h.ok && <span className="text-red-600">{h.error}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    const container = document.getElementById('root');
+    const root = ReactDOM.createRoot(container);
+    root.render(<App />);
+</script>
+
+</body>
+</html>
